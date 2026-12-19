@@ -1,0 +1,3 @@
+,train_s,batch_s,single_ms
+Logistic Regression,0.15406,0.00072,0.11055
+Decision Tree,0.12192,0.00227,0.09491

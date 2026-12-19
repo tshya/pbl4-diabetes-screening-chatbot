@@ -1,0 +1,3 @@
+Model,Validation Precision,Validation Recall,Validation F1
+Logistic Regression,0.2719,0.7358,0.3971
+Decision Tree,0.2724,0.7277,0.3964
