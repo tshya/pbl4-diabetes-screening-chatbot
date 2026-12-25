@@ -27,6 +27,15 @@ USER_TAGS = ("user",)
 BOT_TAGS = ("ai", "machine", "assistant", "bot")
 
 
+def is_question(text):
+    t = (text or "").strip().lower()
+    if not t or re.search(r"\b(check|screen|test|assess) (me|my)\b", t):
+        return False
+    return t.endswith("?") or bool(
+        re.match(r"^(what|how|why|who|when|where|can|could|is|are|does|do)\b", t)
+    )
+
+
 def split_turns(history_text):
     turns = []
     for line in (history_text or "").splitlines():
@@ -45,6 +54,14 @@ def which_question(bot_text):
             return key
     return None
 
+
+def is_guideline_question(history_text, current_text):
+    bot_turns = [t for r, t in split_turns(history_text) if r == "bot"]
+    if bot_turns and which_question(bot_turns[-1]):
+        return False
+    return is_question(current_text)
+
+
 NO_WORDS = r"\b(no|nope|not|don't|dont|never|tak|tidak|tiada|bukan|takde|x)\b"
 YES_WORDS = r"\b(yes|ya|yeah|yep|yup|y|ada|pernah|betul|sure|have|has|do)\b"
 
@@ -59,7 +76,9 @@ def parse_yes_no(text):
 
 
 def parse_age(text):
-    m = re.search(r"\d+", text)
+    if is_question(text):
+        return None, "I can only help with diabetes risk screening."
+    m = re.search(r"\b\d{1,3}\b", text)
     if not m:
         return None, "Please type your age as a number."
     age = int(m.group())
@@ -120,6 +139,10 @@ def parse_glucose(text):
     mg = re.search(r"(\d+(?:\.\d+)?)\s*mg", t)
     if mg:
         found["fbg"] = float(mg.group(1))
+    fbg = re.search(r"\b(?:fbg|fasting(?: blood)? glucose|gula puasa)\s*(?:of|=|:|is)?\s*(\d+(?:\.\d+)?)", t)
+    if fbg and "fbg" not in found:
+        v = float(fbg.group(1))
+        found["fbg"] = round(v * 18, 1) if v < 30 else v
     if not found:
         bare = re.findall(r"\d+(?:\.\d+)?", t)
         if bare and all(float(b) >= 40 for b in bare):
@@ -151,6 +174,7 @@ def parse_answer(key, text):
     v = parse_yes_no(text)
     return v, None if v is not None else "Please answer yes or no."
 
+
 def next_key(facts):
     for key in ORDER:
         if key == "gestational" and facts.get("sex") != "female":
@@ -181,6 +205,7 @@ def collect(history_text, current_text):
             error = err
         pending = None
     return facts, error
+
 
 def ada_score(f):
     s = 0
@@ -249,9 +274,9 @@ def facts_line(f, score):
     parts = ["Asian" if f["asian"] else "not Asian",
              f"age {f['age']}", f"BMI {f['body']}"]
     if "fbg" in f["glucose"]:
-        parts.append(f"fasting glucose {f['glucose']['fbg']}")
+        parts.append(f"fasting glucose {f['glucose']['fbg']} mg/dL")
     if "hba1c" in f["glucose"]:
-        parts.append(f"HbA1c {f['glucose']['hba1c']}")
+        parts.append(f"HbA1c {f['glucose']['hba1c']}%")
     parts.append(f"ADA score {score}")
     parts.append("family history yes" if f["family_history"] else "no family history")
     parts.append("high blood pressure" if f["high_bp"] else "no high blood pressure")
@@ -273,6 +298,7 @@ def build_rule_result(f):
         "This is a screening result, not a diagnosis.",
     ]
     return "\n".join(lines)
+
 
 def _to_text(x):
     if x is None:
@@ -299,13 +325,15 @@ class ConversationalRuleGuardrail(Component):
                method="approved_output", types=["Message"]),
         Output(display_name="Ask Next Question", name="ask_next",
                method="ask_next_output", types=["Message"]),
+        Output(display_name="Guideline Question", name="guideline_question",
+               method="guideline_question_output", types=["Message"]),
     ]
 
     def _state(self):
         current = _to_text(self.user_message)
         history = _to_text(self.chat_history)
         facts, error = collect(history, current)
-        return facts, error, next_key(facts), history
+        return facts, error, next_key(facts), history, current
 
     def _stop(self, output_name):
         try:
@@ -314,7 +342,10 @@ class ConversationalRuleGuardrail(Component):
             pass
 
     def approved_output(self) -> Message:
-        facts, _, key, _ = self._state()
+        facts, _, key, history, current = self._state()
+        if is_guideline_question(history, current):
+            self._stop("approved")
+            return Message(text="")
         if key is not None:
             self._stop("approved")
             return Message(text="")
@@ -323,7 +354,10 @@ class ConversationalRuleGuardrail(Component):
         return Message(text=text)
 
     def ask_next_output(self) -> Message:
-        facts, error, key, history = self._state()
+        facts, error, key, history, current = self._state()
+        if is_guideline_question(history, current):
+            self._stop("ask_next")
+            return Message(text="")
         if key is None:
             self._stop("ask_next")
             return Message(text="")
@@ -336,3 +370,12 @@ class ConversationalRuleGuardrail(Component):
             text = question
         self.status = f"Waiting for: {key}"
         return Message(text=text)
+
+    def guideline_question_output(self) -> Message:
+        history = _to_text(self.chat_history)
+        current = _to_text(self.user_message)
+        if not is_guideline_question(history, current):
+            self._stop("guideline_question")
+            return Message(text="")
+        self.status = "Guideline question"
+        return Message(text=current)

@@ -68,14 +68,12 @@ class MLRiskClassifier(Component):
 
     def predict_risk(self) -> Message:
         approved_text = _to_text(self.approved_result).strip()
-        raw = (approved_text if approved_text else _to_text(self.user_message)).lower()
+        if not approved_text:
+            self.stop("ml_result")
+            return Message(text="")
 
-        # Defaults to Sara's profile if tested standalone without input
-        age = 28
-        bmi = 21.0
-        high_bp = 0
-        sex = 0
-        phys_act = 0
+        raw = approved_text.lower()
+        age, bmi, high_bp, sex, phys_act = 0, 0.0, 0, 0, 0
 
         mt = re.search(r"\b(age|umur)\s*[:=]?\s*(\d+)", raw) or re.search(r"\b(\d+)\s*(years old|tahun)\b", raw)
         if mt:
@@ -88,22 +86,38 @@ class MLRiskClassifier(Component):
         if _has(raw, ["high bp", "high blood pressure", "darah tinggi", "hypertension", "highbp=1", "highbp: 1"]):
             high_bp = 1
 
-        if re.search(r"\bmale\b|\blelaki\b|sex\s*[:=]\s*1", raw) and not re.search(r"\bfemale\b|\bperempuan\b", raw):
+        if re.search(r"\b(gender|sex)\s*[:=]\s*(male|lelaki|1)\b", raw):
+            sex = 1
+        elif re.search(r"\b(gender|sex)\s*[:=]\s*(female|perempuan|0)\b", raw):
+            sex = 0
+        elif re.search(r"\bmale\b|\blelaki\b", raw):
             sex = 1
 
-        if _has(raw, ["physically active", "exercise regularly", "physactivity=1", "physactivity: 1", "active"]):
+        if re.search(
+            r"\b(inactive|not active|not regular|physactivity\s*[:=]\s*0|active\s*[:=]\s*(no|false|0))\b",
+            raw,
+        ):
+            phys_act = 0
+        elif re.search(
+            r"\b(physactivity\s*[:=]\s*1|active\s*[:=]\s*(yes|true|1))\b",
+            raw,
+        ):
             phys_act = 1
+        elif _has(raw, ["physically active", "exercise regularly"]):
+            phys_act = 1
+        else:
+            phys_act = 0
 
         age_grp = self._age_to_cdc_group(age)
 
-        # Calibrated Logistic Regression weights matching Aina's notebook (Sara=0.077, Amin=0.219, Ahmad=0.567)
+        # Weights from Aina's logreg_diabetes.joblib (standardised model converted to raw features)
         logit = (
-            -4.7495
-            + 0.8712 * high_bp
-            + 0.0815 * bmi
-            + 0.2771 * age_grp
-            + 0.2335 * sex
-            - 0.2640 * phys_act
+            -4.780845
+            + 1.114381 * high_bp
+            + 0.092082 * round(bmi)
+            + 0.182945 * age_grp
+            + 0.202757 * sex
+            - 0.401424 * phys_act
         )
         prob = round(1.0 / (1.0 + math.exp(-logit)), 3)
         pred = 1 if prob >= 0.5 else 0
