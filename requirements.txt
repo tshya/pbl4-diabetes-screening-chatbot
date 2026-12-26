@@ -1,9 +1,0 @@
-ucimlrepo
-scikit-learn==1.6.1
-joblib
-pandas
-numpy
-matplotlib
-seaborn
-google-genai
-requests
